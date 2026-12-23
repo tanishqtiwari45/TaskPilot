@@ -24,6 +24,7 @@ pipeline {
 
     triggers {
         githubPush()
+        pollSCM('H/2 * * * *')
     }
 
     environment {
@@ -43,7 +44,6 @@ pipeline {
         // MySQL / Database Configuration (DO NOT include passwords here - use Jenkins Credentials)
         DB_HOST = '127.0.0.1'
         DB_PORT = '3306'
-        DB_USER = 'root'
         DB_NAME = 'task_pilot'
 
         // Production Configuration
@@ -91,16 +91,7 @@ pipeline {
                 echo '             PREFLIGHT VALIDATION'
                 echo '=================================================='
 
-                script {
-                    try {
-                        withCredentials([
-                            usernamePassword(credentialsId: 'taskpilot-uat-db',
-                                           usernameVariable: 'PREFLIGHT_UAT_DB_USER',
-                                           passwordVariable: 'PREFLIGHT_UAT_DB_PASSWORD'),
-                            string(credentialsId: 'taskpilot-uat-secret-key',
-                                  variable: 'PREFLIGHT_UAT_SECRET_KEY')
-                        ]) {
-                            bat '''
+                bat '''
                                 setlocal
                                 echo TaskPilot CI/CD
                                 echo Branch: %BRANCH_NAME%
@@ -204,15 +195,8 @@ pipeline {
                                     exit /b 1
                                 )
 
-                                echo UAT credentials resolved successfully without displaying secret values.
                                 echo Preflight validation completed successfully.
-                            '''
-                        }
-                    } catch (Exception preflightError) {
-                        echo "Preflight diagnostic: ${preflightError.message ?: preflightError.class.simpleName}"
-                        error('PREFLIGHT VALIDATION FAILED. See the diagnostic above. Secret values are intentionally never printed.')
-                    }
-                }
+                '''
             }
         }
 
@@ -754,22 +738,14 @@ pipeline {
                     set "VENV_DIR=%DEPLOY_DIR%\\.venv"
                     set "LOG_FILE=%UAT_ROOT%\\logs\\taskpilot-uat.log"
                     set "PORT=5000"
-                    set "DB_HOST=%DB_HOST%"
-                    set "DB_PORT=%DB_PORT%"
-                    set "DB_USER=%UAT_DB_USER%"
-                    set "DB_PASSWORD=%UAT_DB_PASSWORD%"
-                    set "DB_NAME=%DB_NAME%"
+                    set "TASKPILOT_ENV_FILE=%DEPLOY_DIR%\\.env"
 
                     echo Writing UAT runtime configuration from Jenkins Credentials...
-                    (
-                        echo FLASK_ENV=development
-                        echo SECRET_KEY=%UAT_SECRET_KEY%
-                        echo DB_HOST=%DB_HOST%
-                        echo DB_PORT=%DB_PORT%
-                        echo DB_USER=%DB_USER%
-                        echo DB_PASSWORD=%DB_PASSWORD%
-                        echo DB_NAME=%DB_NAME%
-                    ) > "%DEPLOY_DIR%\\.env"
+                    "%PYTHON_EXE%" -c "import json,os; from pathlib import Path; values={'FLASK_ENV':'development','SECRET_KEY':os.environ['UAT_SECRET_KEY'],'DB_HOST':os.environ['DB_HOST'],'DB_PORT':os.environ['DB_PORT'],'DB_USER':os.environ['UAT_DB_USER'],'DB_PASSWORD':os.environ['UAT_DB_PASSWORD'],'DB_NAME':os.environ['DB_NAME']}; Path(os.environ['TASKPILOT_ENV_FILE']).write_text(chr(10).join(f'{key}={json.dumps(value, ensure_ascii=False)}' for key, value in values.items()) + chr(10), encoding='utf-8')"
+                    if errorlevel 1 (
+                        echo ERROR: Failed to write UAT runtime configuration.
+                        exit /b 1
+                    )
 
                     echo Preparing the UAT runtime environment...
                     if exist "%VENV_DIR%" (
@@ -982,9 +958,8 @@ pipeline {
                     set "PROD_PORT=%PROD_PORT%"
                     set "DB_HOST=%DB_HOST%"
                     set "DB_PORT=%DB_PORT%"
-                    set "DB_USER=%PROD_DB_USER%"
-                    set "DB_PASSWORD=%PROD_DB_PASSWORD%"
                     set "DB_NAME=%DB_NAME%"
+                    set "TASKPILOT_ENV_FILE=%PROD_DEPLOY_DIR%\\.env"
 
                     echo Preparing the PROD runtime environment...
                     if exist "%PROD_VENV_DIR%" (
@@ -1009,6 +984,13 @@ pipeline {
                         exit /b 1
                     )
 
+                    echo Writing PROD runtime configuration from Jenkins Credentials...
+                    "%PYTHON_EXE%" -c "import json,os; from pathlib import Path; values={'FLASK_ENV':os.environ['PROD_ENV'],'SECRET_KEY':os.environ['PROD_SECRET_KEY'],'DB_HOST':os.environ['DB_HOST'],'DB_PORT':os.environ['DB_PORT'],'DB_USER':os.environ['PROD_DB_USER'],'DB_PASSWORD':os.environ['PROD_DB_PASSWORD'],'DB_NAME':os.environ['DB_NAME'],'PORT':os.environ['PROD_PORT'],'HOST':'0.0.0.0'}; Path(os.environ['TASKPILOT_ENV_FILE']).write_text(chr(10).join(f'{key}={json.dumps(value, ensure_ascii=False)}' for key, value in values.items()) + chr(10), encoding='utf-8')"
+                    if errorlevel 1 (
+                        echo ERROR: Failed to write PROD runtime configuration.
+                        exit /b 1
+                    )
+
                     echo Initializing the PROD database and demo user...
                     "%PROD_VENV_DIR%\\Scripts\\python.exe" "%PROD_DEPLOY_DIR%\\database.py"
                     if errorlevel 1 (
@@ -1026,19 +1008,6 @@ pipeline {
                     if exist "%PROD_LOG_FILE%" (
                         del /Q "%PROD_LOG_FILE%"
                     )
-
-                    echo Updating PROD .env configuration...
-                    (
-                        echo FLASK_ENV=%PROD_ENV%
-                        echo SECRET_KEY=%PROD_SECRET_KEY%
-                        echo DB_HOST=%DB_HOST%
-                        echo DB_PORT=%DB_PORT%
-                        echo DB_USER=%DB_USER%
-                        echo DB_PASSWORD=%DB_PASSWORD%
-                        echo DB_NAME=%DB_NAME%
-                        echo PORT=%PROD_PORT%
-                        echo HOST=0.0.0.0
-                    ) > "%PROD_DEPLOY_DIR%\\.env"
 
                     echo Starting TaskPilot in the PROD environment on port %PROD_PORT%...
                     start "TaskPilot-PROD" /B "%PROD_VENV_DIR%\\Scripts\\python.exe" "%PROD_DEPLOY_DIR%\\app.py" > "%PROD_LOG_FILE%" 2>&1
