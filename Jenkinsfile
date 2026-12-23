@@ -209,7 +209,8 @@ pipeline {
                             '''
                         }
                     } catch (Exception preflightError) {
-                        error('PREFLIGHT VALIDATION FAILED. Verify Jenkins global credentials taskpilot-uat-db and taskpilot-uat-secret-key, the Jenkins service PATH, and the required repository files. Secret values are intentionally never printed.')
+                        echo "Preflight diagnostic: ${preflightError.message ?: preflightError.class.simpleName}"
+                        error('PREFLIGHT VALIDATION FAILED. See the diagnostic above. Secret values are intentionally never printed.')
                     }
                 }
             }
